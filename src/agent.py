@@ -1,5 +1,5 @@
 import logging
-
+import os
 from dotenv import load_dotenv
 from livekit import rtc
 from livekit.agents import (
@@ -9,31 +9,28 @@ from livekit.agents import (
     JobContext,
     JobProcess,
     cli,
-    inference,
     room_io,
 )
-from livekit.plugins import noise_cancellation, silero
+from livekit.plugins import noise_cancellation, silero, deepgram, openai
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
+
 
 logger = logging.getLogger("agent")
 
 load_dotenv(".env.local")
+DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 
 class Assistant(Agent):
-    def __init__(self) -> None:
-        super().__init__(
-            instructions="""You are a helpful voice AI assistant. The user is interacting with you via voice, even if you perceive the conversation as text.
-            You eagerly assist users with their questions by providing information from your extensive knowledge.
-            Your responses are concise, to the point, and without any complex formatting or punctuation including emojis, asterisks, or other symbols.
-            You are curious, friendly, and have a sense of humor.""",
-        )
+    def __init__(self, system_prompt: str) -> None:
+        super().__init__(instructions=system_prompt)
 
     # To add tools, use the @function_tool decorator.
     # Here's an example that adds a simple weather tool.
     # You also have to add `from livekit.agents import function_tool, RunContext` to the top of this file
     # @function_tool
-    # async def lookup_weather(self, context: RunContext, location: str):
+    # async def lookup_weather(self, cDEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
     #     """Use this tool to look up current weather information in the given location.
     #
     #     If the location is not supported by the weather service, the tool will indicate this. You must tell the user the location's weather is unavailable.
@@ -45,6 +42,18 @@ class Assistant(Agent):
     #     logger.info(f"Looking up weather for {location}")
     #
     #     return "sunny with a temperature of 70 degrees."
+
+
+def build_system_prompt(user_name: str, language: str):
+    return f"""
+    You are a realtime AI voice agent for KickCall.ai.
+    User Name: {user_name}
+    Preferred Language: {language}
+
+    - Speak in {language}.
+    - Be friendly and contextual.
+    - Personalize responses for {user_name}.
+    """
 
 
 server = AgentServer()
@@ -65,21 +74,20 @@ async def my_agent(ctx: JobContext):
         "room": ctx.room.name,
     }
 
-    # Set up a voice AI pipeline using OpenAI, Cartesia, AssemblyAI, and the LiveKit turn detector
+    # Set up a voice AI pipeline using Deepgram (STT & TTS), OpenAI (LLM), and LiveKit turn detector
     session = AgentSession(
-        # Speech-to-text (STT) is your agent's ears, turning the user's speech into text that the LLM can understand
-        # See all available models at https://docs.livekit.io/agents/models/stt/
-        stt=inference.STT(model="assemblyai/universal-streaming", language="en"),
-        # A Large Language Model (LLM) is your agent's brain, processing user input and generating a response
-        # See all available models at https://docs.livekit.io/agents/models/llm/
-        llm=inference.LLM(model="openai/gpt-4.1-mini"),
-        # Text-to-speech (TTS) is your agent's voice, turning the LLM's text into speech that the user can hear
-        # See all available models as well as voice selections at https://docs.livekit.io/agents/models/tts/
-        tts=inference.TTS(
-            model="cartesia/sonic-3", voice="9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"
+        # Speech-to-text using Deepgram Nova-2
+        stt=deepgram.STT(
+            api_key=DEEPGRAM_API_KEY,
+            model="nova-2",
         ),
-        # VAD and turn detection are used to determine when the user is speaking and when the agent should respond
-        # See more at https://docs.livekit.io/agents/build/turns
+        # Large Language Model using OpenAI
+        llm=openai.LLM(api_key=OPENAI_API_KEY),
+        # Text-to-speech using Deepgram
+        tts=deepgram.TTS(
+            api_key=DEEPGRAM_API_KEY,
+        ),
+        # VAD and turn detection
         turn_detection=MultilingualModel(),
         vad=ctx.proc.userdata["vad"],
         # allow the LLM to generate a response while waiting for the end of turn
@@ -106,8 +114,17 @@ async def my_agent(ctx: JobContext):
     # await avatar.start(session, room=ctx.room)
 
     # Start the session, which initializes the voice pipeline and warms up the models
+
+    # -----------------------------------------
+    # 🔥 ADD YOUR DYNAMIC PROMPT BUILDER HERE
+    # -----------------------------------------
+    user_name = "Tushara"  # You can replace this with real user data
+    language = "chinese"
+
+    dynamic_prompt = build_system_prompt(user_name, language)
+    # -----------------------------------------
     await session.start(
-        agent=Assistant(),
+        agent=Assistant(dynamic_prompt),
         room=ctx.room,
         room_options=room_io.RoomOptions(
             audio_input=room_io.AudioInputOptions(
